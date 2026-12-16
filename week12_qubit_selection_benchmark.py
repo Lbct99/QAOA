@@ -72,10 +72,14 @@ def log(entry):
 
 
 def pick_qubits(backend, n):
-    """FREE (no QPU time): greedily pick a connected subgraph of n qubits favouring low
-    readout error and long T1/T2 in TODAY's calibration. Good enough for a warm-up
-    check and for keeping the paid characterization below away from bad qubits -- not a
-    substitute for a thorough search."""
+    """FREE (no QPU time): greedily pick a connected PATH of n qubits (consecutive
+    entries are always real couplers -- required because the Bell-chain circuit below
+    applies cx(i, i+1) along this list) favouring low readout error and long T1/T2 in
+    TODAY's calibration. Extends from whichever end has the better next neighbour, so
+    it steps around branch points (a qubit with 3 neighbours, common on heavy-hex
+    layouts) instead of detouring onto a side branch that isn't adjacent to what comes
+    next in the list. Good enough for a warm-up check -- not a substitute for a
+    thorough search."""
     import rustworkx as rx  # noqa: F401  (imported for the user's own extensions)
     props = backend.properties()
     graph = backend.coupling_map.graph.to_undirected(multigraph=False)
@@ -91,25 +95,60 @@ def pick_qubits(backend, n):
             t1, t2 = 100e-6, 100e-6
         return ro - 1e-7 * (t1 + t2)  # lower is better
 
-    nodes = list(graph.node_indices())
-    start = min(nodes, key=score)
-    chosen = [start]
-    frontier = set(graph.neighbors(start))
-    while len(chosen) < n and frontier:
-        nxt = min(frontier, key=score)
-        chosen.append(nxt)
-        frontier.discard(nxt)
-        frontier |= set(graph.neighbors(nxt)) - set(chosen)
-    if len(chosen) < n:
-        raise RuntimeError(f"could only find {len(chosen)} connected qubits on this "
-                           f"backend, wanted {n}")
-    return chosen
+    def grow(start):
+        """Greedily extend a path from `start` by always adding, at either end, the
+        best-scoring unvisited neighbour. Returns the longest path it could reach."""
+        path = [start]
+        while len(path) < n:
+            candidates = []
+            for end_pos, end in ((0, path[0]), (-1, path[-1])):
+                for nb in graph.neighbors(end):
+                    if nb not in path:
+                        candidates.append((score(nb), end_pos, nb))
+            if not candidates:
+                break  # dead end on both sides -- this start can't reach n qubits
+            _, end_pos, nb = min(candidates, key=lambda c: c[0])
+            if end_pos == 0:
+                path.insert(0, nb)
+            else:
+                path.append(nb)
+        return path
+
+    # Try starts in order of score: the single best-scoring qubit might be a dead-end
+    # leaf with nowhere to grow (a known-good but isolated-looking qubit), so fall back
+    # to the next-best start rather than giving up immediately.
+    nodes = sorted(graph.node_indices(), key=score)
+    best = []
+    for start in nodes:
+        path = grow(start)
+        if len(path) >= n:
+            return path
+        if len(path) > len(best):
+            best = path
+    raise RuntimeError(f"could only find a connected PATH of {len(best)} qubits on this "
+                       f"backend (tried every qubit as a starting point), wanted {n}")
 
 
 def edges_within(backend, qubits):
     qs = set(qubits)
     graph = backend.coupling_map.graph.to_undirected(multigraph=False)
     return [tuple(sorted(e)) for e in graph.edge_list() if e[0] in qs and e[1] in qs]
+
+
+def colour_edges(edges):
+    """Greedy edge colouring: edges sharing a qubit never land in the same colour group,
+    so each group can run as one ParallelExperiment (no 'Duplicate qubits' error). A
+    straight path (what pick_qubits returns) always colours in 2 groups; this is kept
+    general in case --qubits is given manually and isn't a simple path."""
+    groups = []
+    for e in edges:
+        for g in groups:
+            if not any(set(e) & set(g_edge) for g_edge in g):
+                g.append(e)
+                break
+        else:
+            groups.append([e])
+    return groups
 
 
 def build_plan(args, backend):
@@ -121,7 +160,8 @@ def build_plan(args, backend):
     n_t2 = len(args.t1_delays)
     n_ro = 2  # LocalReadoutError: one all-0 and one all-1 calibration circuit
     n_1q_rb = len(args.rb_lengths) * args.rb_samples
-    n_2q_rb = (len(args.rb_lengths) * args.rb_samples) if (args.include_2q_rb and edges) else 0
+    n_colour_groups = len(colour_edges(edges)) if edges else 0
+    n_2q_rb = (len(args.rb_lengths) * args.rb_samples * n_colour_groups) if args.include_2q_rb else 0
     n_char = n_t1 + n_t2 + n_ro + n_1q_rb + n_2q_rb
 
     chain_lengths = [c for c in args.chain_lengths if c <= len(qubits)]
@@ -169,6 +209,100 @@ def confirm(total_circuits):
     return ans.strip() == "RUN"
 
 
+def run_qaoa_compare(args, backend):
+    """Run the REAL QAOA circuit (same instance as week5/week11) twice in ONE job:
+    once with the transpiler pinned to pick_qubits()'s live-calibration choice
+    (initial_layout), once left fully free to pick its own layout (the week5 default).
+    Compares energy/retention -- isolates the value of smart qubit CHOICE, as opposed
+    to --include-2q-rb which tests the value of fresh re-characterization. Reuses
+    week11_backend_benchmark.py's own QAOASim/rule_params/circuit-building so the
+    numbers are directly comparable to the existing series."""
+    import numpy as np
+    import week11_backend_benchmark as w
+    from qiskit.circuit.library import QAOAAnsatz
+    from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
+    from qiskit_ibm_runtime import SamplerV2
+    from week3_qaoa_circuit import cost_hamiltonian
+
+    d = np.load(args.data)
+    h, J = d["h"], d["J"]
+    n = len(h)
+    tickers = [str(t) for t in d["tickers"]]
+    budget = int(d["budget"])
+    if args.n_qubits != n:
+        print(f"Note: --n-qubits ignored here; the instance in {args.data} has {n} "
+              f"qubits, using that.")
+
+    picked = args.qubits if args.qubits else pick_qubits(backend, n)
+    H = cost_hamiltonian(h, J, n)
+    sim = w.QAOASim(h, J, 2)
+    scale = float(np.sqrt(np.sum(h ** 2) + np.sum(J ** 2)))
+    params, _ = w.rule_params(sim, scale)
+    ansatz = QAOAAnsatz(H, reps=2).assign_parameters(params)
+    ansatz.measure_all()
+
+    pm_pinned = generate_preset_pass_manager(optimization_level=3, backend=backend,
+                                             initial_layout=picked, seed_transpiler=42)
+    pm_default = generate_preset_pass_manager(optimization_level=3, backend=backend,
+                                              seed_transpiler=42)
+    qc_pinned = pm_pinned.run(ansatz)
+    qc_default = pm_default.run(ansatz)
+
+    def summarise(label, qc):
+        ops = qc.count_ops()
+        twoq = sum(v for k, v in ops.items() if k in ("cx", "cz", "ecr"))
+        print(f"  {label}: depth {qc.depth()}, two-qubit gates {twoq}")
+        return twoq
+
+    print(f"Instance: {tickers}, budget {budget}, n={n}")
+    print(f"Pinned layout (live calibration, pick_qubits): {picked}")
+    tq_pinned = summarise("pinned ", qc_pinned)
+    tq_default = summarise("default", qc_default)
+    print(f"\nGRAND TOTAL circuits this would submit: 2 (one job, {args.shots} shots each)")
+    print("This submits the ACTUAL QAOA circuit, same cost class as a week5/week11 run "
+          "(~3s QPU charge each last time this was measured) -- about 2x that for both "
+          "circuits in one job.")
+
+    if not args.submit:
+        print("\nDry run only (pass --submit to go further). Nothing was sent to hardware.")
+        return
+    if not confirm(2):
+        print("Cancelled.")
+        return
+
+    sampler = SamplerV2(mode=backend)
+    t0 = datetime.now(timezone.utc)
+    job = sampler.run([qc_pinned, qc_default], shots=args.shots)
+    print(f"Job ID: {job.job_id()}")
+    res = job.result()
+
+    diag = np.asarray(sim.diag, dtype=float)
+    feasible = np.array([bin(k).count("1") == budget for k in range(2 ** n)])
+
+    def stats(counts):
+        tot = sum(counts.values())
+        p = np.zeros(2 ** n)
+        for b, c in counts.items():
+            p[int(b, 2)] += c / tot
+        return float(p @ diag), float(p[feasible].sum())
+
+    e_pinned, pf_pinned = stats(res[0].data.meas.get_counts())
+    e_default, pf_default = stats(res[1].data.meas.get_counts())
+    log(dict(time=t0.isoformat(), backend=backend.name, kind="qaoa_compare",
+             pinned_qubits=picked, shots=args.shots, job_id=job.job_id(),
+             e_pinned=e_pinned, e_default=e_default,
+             pf_pinned=pf_pinned, pf_default=pf_default,
+             twoq_pinned=tq_pinned, twoq_default=tq_default))
+
+    print(f"\nEnergy   pinned (live-calibration qubits):   {e_pinned:.4f}  "
+          f"(P(feasible) {pf_pinned:.3f})")
+    print(f"Energy   default (standard transpiler):       {e_default:.4f}  "
+          f"(P(feasible) {pf_default:.3f})")
+    print(f"Difference (pinned - default): {e_pinned - e_default:+.4f}")
+    print("A single job is one data point, not a finding -- repeat on a few days before "
+          "drawing a conclusion, the same way week11's series was built up.")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[1])
     ap.add_argument("--backend")
@@ -187,6 +321,14 @@ def main():
     ap.add_argument("--shots", type=int, default=1000)
     ap.add_argument("--submit", action="store_true",
                     help="without this, only prints the plan -- no QPU time used")
+    ap.add_argument("--qaoa-compare", action="store_true",
+                    help="run the REAL QAOA circuit twice back to back: once pinned to "
+                         "the live-calibration-picked qubits, once left to the default "
+                         "transpiler -- tests whether smart qubit choice helps, as "
+                         "opposed to re-characterization (which --include-2q-rb tests)")
+    ap.add_argument("--data", default="hw6_pipeline.npz",
+                    help="only used with --qaoa-compare: same instance file as "
+                         "week5/week11 (h, J, tickers, budget)")
     args = ap.parse_args()
 
     if args.n_qubits > HARD_MAX_QUBITS:
@@ -208,6 +350,10 @@ def main():
     print(f"Backend: {backend.name} ({backend.num_qubits} qubits total, "
           f"{backend.status().pending_jobs} pending jobs) -- metadata only, no QPU time.\n")
 
+    if args.qaoa_compare:
+        run_qaoa_compare(args, backend)
+        return
+
     plan = build_plan(args, backend)
     total = print_plan(plan)
 
@@ -228,6 +374,12 @@ def main():
     from qiskit_ibm_runtime import SamplerV2
     import numpy as np
 
+    def as_list(x):
+        """Some qiskit-experiments versions return the bare AnalysisResult instead of a
+        one-item list when only a single result matches a name -- normalise here so
+        every analysis_results(...) call below can be indexed/looped the same way."""
+        return x if isinstance(x, list) else [x]
+
     qubits, edges = plan["qubits"], plan["edges"]
     sampler = SamplerV2(mode=backend)
     sampler.options.environment.job_tags = ["week12_qubit_selection"]
@@ -244,10 +396,11 @@ def main():
                            backend, analysis=None),
     ]
     if args.include_2q_rb and edges:
-        batches.append(ParallelExperiment(
-            [StandardRB(physical_qubits=list(e), lengths=args.rb_lengths,
-                        num_samples=args.rb_samples) for e in edges],
-            backend, analysis=None))
+        for group in colour_edges(edges):
+            batches.append(ParallelExperiment(
+                [StandardRB(physical_qubits=list(e), lengths=args.rb_lengths,
+                            num_samples=args.rb_samples) for e in group],
+                backend, analysis=None))
     batches_exp = BatchExperiment(batches, backend, flatten_results=True, analysis=None)
 
     t0 = datetime.now(timezone.utc)
@@ -257,25 +410,25 @@ def main():
     print(f"\nCharacterization done ({t0.isoformat()}).")
 
     target = copy.deepcopy(backend.target)
-    for r in data.analysis_results("EPG_sx"):
+    for r in as_list(data.analysis_results("EPG_sx")):
         target.update_instruction_properties(
             "sx", (r.device_components[0].index,),
             InstructionProperties(error=r.value.nominal_value))
-    for r in data.analysis_results("EPG_x"):
+    for r in as_list(data.analysis_results("EPG_x")):
         target.update_instruction_properties(
             "x", (r.device_components[0].index,),
             InstructionProperties(error=r.value.nominal_value))
-    readout_data = data.analysis_results("Local Readout Mitigator")[0]
+    readout_data = as_list(data.analysis_results("Local Readout Mitigator"))[0]
     for q in qubits:
         m = readout_data.value.assignment_matrix(q)
         target.update_instruction_properties(
             "measure", (q,), InstructionProperties(error=(m[0, 1] + m[1, 0]) / 2))
-    for r in data.analysis_results("T1"):
+    for r in as_list(data.analysis_results("T1")):
         target.qubit_properties[r.device_components[0].index].t1 = r.value.nominal_value
-    for r in data.analysis_results("T2"):
+    for r in as_list(data.analysis_results("T2")):
         target.qubit_properties[r.device_components[0].index].t2 = r.value.nominal_value
     if args.include_2q_rb and edges:
-        for r in data.analysis_results("EPG_cz"):
+        for r in as_list(data.analysis_results("EPG_cz")):
             qs = tuple(c.index for c in r.device_components)
             try:
                 target.update_instruction_properties(

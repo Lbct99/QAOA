@@ -38,6 +38,17 @@ Modes:
     python week11_backend_benchmark.py --retrieve                        # fetch finished jobs, analyze everything
 Options: --note "text", --shots 4096, --max-jobs 4, --data hw6_pipeline.npz, --baseline hw6_hardware_result.npz,
          --no-info (skip the usage/run-time lookups), --no-manual-first-job
+
+Choosing the qubits and testing error suppression (new):
+    --layout ibm_kingston=67,68,69,70,71,78 --backends ibm_kingston
+          run on exactly that SET of physical qubits (the best ordering of the six is searched; --fixed-order keeps
+          your order). Qubit numbers belong to one device, hence the BACKEND= prefix. Use the same set as
+          `week5_hardware_run.py --backend ibm_kingston --layout 67,68,69,70,71,78` and --retrieve compares the two circuits.
+    --dd         submit with dynamical decoupling switched on (hardware option; the dry run does not model it)
+    --dd-ab      per backend submit TWO jobs back to back from the SAME compiled circuit: plain and with dynamical
+                 decoupling (needs --max-jobs >= 2 per backend). --dd-sequence XX|XpXm|XY4 picks the sequence.
+    Dynamical-decoupling runs are kept out of the controlled series and the calibration test; --retrieve reports
+    them as plain-versus-DD pairs.
 """
 
 import os
@@ -295,7 +306,7 @@ def series_report(rows, ideal_E, ideal_Popt, ideal_Pfeas):
         dep = "" if r["depth"] is None else str(r["depth"])
         tq = "" if r["twoq"] is None else str(r["twoq"])
         qs = "" if r.get("qsec") is None else f"{r['qsec']:.1f}"
-        print(f"{r['submitted']:25s} {ran:10s} {r['backend']:14s} {r.get('variant', 'rule'):13s} {dep:>5s} {tq:>4s} "
+        print(f"{r['submitted']:25s} {ran:10s} {r['backend']:14s} {r.get('variant', 'rule') + ('*' if r.get('pinned') else ''):13s} {dep:>5s} {tq:>4s} "
               f"{st['E']:10.4f} +- {st['seE']:.4f} {st['E'] / ideal_E:5.2f} {st['Popt']:7.3f} {st['Pfeas']:8.3f} {qs:>6s}")
 
     sess = _sessions(rows)
@@ -307,6 +318,13 @@ def series_report(rows, ideal_E, ideal_Popt, ideal_Pfeas):
     for x in sess:
         rs = x["runs"]
         for a_, b_ in zip(rs[:-1], rs[1:]):
+            try:                      # a repeat = submitted in the same batch (within 10 minutes), not hours apart
+                ta, tb = (datetime.strptime(str(r_["submitted"])[:16], "%Y-%m-%d %H:%M") for r_ in (a_, b_))
+                same_batch = abs((ta - tb).total_seconds()) <= 600
+            except ValueError:
+                same_batch = a_["submitted"] == b_["submitted"]
+            if not same_batch:
+                continue
             zs.append((x["backend"], x["session"], (a_["stats"]["E"] - b_["stats"]["E"]) /
                        np.hypot(a_["stats"]["seE"], b_["stats"]["seE"])))
     if zs:
@@ -384,10 +402,11 @@ def series_report(rows, ideal_E, ideal_Popt, ideal_Pfeas):
         print("  With fewer than about 5 shared days these are indications, not findings.")
 
     # --- other circuits (the week5 job files), kept out of the controlled series ---
-    others = [x for x in sess if x["variant"] != "rule"]
+    others = [x for x in sess if x["variant"] == "week5 circuit"]
     if others:
         print("\nOther circuits (from week5_hardware_run.py; not part of the controlled series):")
         zmax = 0.0
+        gaps = []
         for x in others:
             line = f"  {x['backend']} {x['session']}: retention {ret(x):.2f}"
             ref = next((r_ for r_ in rule_sess if r_["backend"] == x["backend"] and r_["session"] == x["session"]), None)
@@ -396,10 +415,23 @@ def series_report(rows, ideal_E, ideal_Popt, ideal_Pfeas):
                 z = d_ / (np.hypot(x["se"], ref["se"]) / sign)        # same sign as the retention difference
                 zmax = max(zmax, abs(z))
                 line += f"; benchmark circuit on that backend and day: {ret(ref):.2f} -> difference {d_:+.3f} (z = {z:+.1f})"
+                try:
+                    t5 = datetime.strptime(str(x["runs"][0]["submitted"])[:16], "%Y-%m-%d %H:%M")
+                    tb = datetime.strptime(str(ref["runs"][0]["submitted"])[:16], "%Y-%m-%d %H:%M")
+                    gap = abs((tb - t5).total_seconds()) / 3600.0
+                    line += f", submitted {gap:.1f} h apart"
+                except (ValueError, KeyError, IndexError):
+                    gap = None
+                gaps.append(gap)
             print(line)
         if zmax >= 3:
-            print("  Two different circuits run minutes apart on one device differ by more than shot noise: retention")
-            print("  depends on the compiled circuit (layout, parameters), not only on the device and the day.")
+            print("  The two circuits differ by more than shot noise.")
+            if gaps and all(g is not None and g <= 1.0 for g in gaps):
+                print("  They were submitted within an hour of each other, so time of day is not the explanation. The qubits of a")
+                print("  week5 run are not stored in this log: compare the 'measured qubits' line of that run with the benchmark's.")
+            else:
+                print("  They were submitted hours apart and usually on different qubits, so time of day, qubits and circuit")
+                print("  cannot be separated here. Only a pair on the SAME qubits within about an hour isolates the circuit.")
 
     # --- ranking and usage ---
     if len(summary) >= 2:
@@ -415,6 +447,156 @@ def series_report(rows, ideal_E, ideal_Popt, ideal_Pfeas):
     print("\nCaveats: each backend has its own layout and calibration; readout error is unmitigated; 'ran' is the day")
     print("the job started when the API provides it, else the submission day (week5 jobs: decoded from the job ID);")
     print("P(optimal) does not track the energy (see Fez on a low-retention day), so keep both in view.")
+
+
+def make_sampler(SamplerV2, backend, dd, sequence=None):
+    """A sampler, optionally with dynamical decoupling switched on: the ONLY difference between the two variants."""
+    s = SamplerV2(mode=backend)
+    if dd:
+        s.options.dynamical_decoupling.enable = True
+        if sequence:
+            s.options.dynamical_decoupling.sequence_type = sequence
+    return s
+
+
+def _t(r):
+    try:
+        return datetime.strptime(str(r["submitted"])[:16], "%Y-%m-%d %H:%M")
+    except (ValueError, KeyError):
+        return None
+
+
+def _qset(r):
+    return tuple(sorted((r.get("calib") or {}).get("physical_qubits") or []))
+
+
+def dd_report(rows, ideal_E):
+    """Dynamical decoupling A/B: each DD run against the plain run of the same circuit on the same backend and
+    qubits, submitted close in time (difference = DD minus plain, shot noise only)."""
+    dd_rows = [r for r in rows if r.get("variant") == "rule+dd"]
+    if not dd_rows:
+        return
+    plain = [r for r in rows if r.get("variant", "rule") == "rule"]
+    print("\nDynamical decoupling against plain, same backend and same qubits (difference = DD minus plain):")
+    diffs = []
+    for r in sorted(dd_rows, key=lambda r: r["submitted"]):
+        td = _t(r)
+        cands = [p for p in plain if p["backend"] == r["backend"] and _qset(r) and _qset(p) == _qset(r)
+                 and td and _t(p) and abs((_t(p) - td).total_seconds()) <= 7200]
+        if not cands:
+            print(f"  {r['backend']} {r['submitted']}: no plain run on the same qubits within 2 hours; cannot pair")
+            continue
+        p = min(cands, key=lambda p: abs((_t(p) - td).total_seconds()))
+        d = (r["stats"]["E"] - p["stats"]["E"]) / ideal_E
+        se = float(np.hypot(r["stats"]["seE"], p["stats"]["seE"])) / abs(ideal_E)
+        gap = abs((_t(p) - td).total_seconds()) / 60.0
+        print(f"  {r['backend']:14s} qubits {list(_qset(r))}: plain {p['stats']['E'] / ideal_E:.3f}, DD {r['stats']['E'] / ideal_E:.3f} "
+              f"-> difference {d:+.3f} +- {se:.3f} (z {d / se:+.1f}); P(opt) {r['stats']['Popt'] - p['stats']['Popt']:+.3f}, "
+              f"P(feas) {r['stats']['Pfeas'] - p['stats']['Pfeas']:+.3f}; {gap:.0f} min apart")
+        diffs.append(d)
+    if len(diffs) >= 3:
+        print(f"  mean difference {np.mean(diffs):+.3f} +- {np.std(diffs, ddof=1) / np.sqrt(len(diffs)):.3f} over {len(diffs)} pairs")
+    print("  One pair is an indication. DD helps if the difference is positive again and again, beyond shot noise (z above about 3).")
+
+
+def load_week5_runs(diag, opt_idx, feasible, folder="runs"):
+    """Every record week5_hardware_run.py wrote to runs/*.json (raw counts, measured qubits), as rows for the circuit comparison.
+    The time is decoded from the job ID (the time the job was created), which is more reliable than the record time."""
+    out = []
+    if not os.path.isdir(folder):
+        return out
+    for fn in sorted(os.listdir(folder)):
+        if not fn.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(folder, fn)) as f:
+                rec = json.load(f)
+            counts, qs = rec["raw_counts"], rec["measured_qubits"]
+            t = job_id_time(rec.get("job_id", "")) or datetime.fromisoformat(rec["submitted_utc"]).astimezone()
+            t = t.replace(tzinfo=None)             # local clock time, like the submission times in the log
+        except Exception:
+            continue
+        out.append(dict(file=fn, job_id=rec.get("job_id"), backend=rec.get("backend"), t=t,
+                        qubits=tuple(sorted(int(q) for q in qs)), stats=count_stats(counts, diag, opt_idx, feasible)))
+    return out
+
+
+def circuit_pairs_report(rows, w5, ideal_E):
+    """Week5 circuit against the benchmark circuit on the SAME backend and the SAME six qubits."""
+    plain = [r for r in rows if r.get("variant", "rule") == "rule" and _qset(r)]
+    pairs = []
+    for w in w5:
+        for p in plain:
+            tp = _t(p)
+            if p["backend"] == w["backend"] and _qset(p) == w["qubits"] and tp is not None and w["t"] is not None:
+                pairs.append((abs((tp - w["t"]).total_seconds()) / 3600.0, w, p))
+    print("\nWeek5 circuit against the benchmark circuit on the SAME backend and the SAME six qubits:")
+    if not pairs:
+        print("  none yet. Run  week5_hardware_run.py --backend B --layout Q,..  and  this script --backends B --layout B=Q,..  "
+              "with the same qubits, close in time.")
+        return
+    pairs.sort(key=lambda x: x[0])
+    for gap, w, p in pairs[:8]:
+        d = (w["stats"]["E"] - p["stats"]["E"]) / ideal_E
+        se = float(np.hypot(w["stats"]["seE"], p["stats"]["seE"])) / abs(ideal_E)
+        print(f"  {w['backend']} qubits {list(w['qubits'])}: week5 {w['t']:%m-%d %H:%M} retention {w['stats']['E'] / ideal_E:.3f}  vs  "
+              f"benchmark {p['submitted']} retention {p['stats']['E'] / ideal_E:.3f}  -> difference {d:+.3f} +- {se:.3f} "
+              f"(z {d / se:+.1f}), {gap:.1f} h apart")
+    print("  Difference = week5 minus benchmark. Within about an hour it isolates the circuit (parameters, compile ordering);")
+    print("  hours or days apart it also contains drift. The qubit ORDER inside the set may differ between the two circuits.")
+
+
+def search_layout(qc, backend, qubits, gpm, keep=5):
+    """Fix the SET of six physical qubits and look for the start layout (ordering) that compiles best:
+    all 720 orderings are scored with a fast level-1 compile, the best few get a full level-3 compile."""
+    import itertools
+    two = lambda t: sum(v for k, v in t.count_ops().items() if k in ("cx", "cz", "ecr", "rzz"))
+    cands = []
+    for perm in itertools.permutations(qubits):
+        t = gpm(optimization_level=1, backend=backend, seed_transpiler=42, initial_layout=list(perm)).run(qc)
+        cands.append((two(t), t.depth(), list(perm)))
+    cands.sort(key=lambda x: (x[0], x[1]))
+    best = None
+    for _, _, perm in cands[:keep]:
+        t = gpm(optimization_level=3, backend=backend, seed_transpiler=42, initial_layout=perm).run(qc)
+        key = (two(t), t.depth())
+        if best is None or key < best[0]:
+            best = (key, perm)
+    return best[1], f"{best[0][0]} two-qubit gates, depth {best[0][1]}"
+
+
+def same_qubits_report(rows, ideal_E):
+    """Runs on the SAME backend and the SAME six physical qubits on different times. This separates drift of the
+    device from the choice of qubits: if retention barely moves on fixed qubits, the layout is what mattered."""
+    groups = {}
+    for r in rows:
+        c = r.get("calib")
+        if r.get("variant", "rule") == "rule" and c and c.get("physical_qubits"):
+            groups.setdefault((r["backend"], tuple(sorted(c["physical_qubits"]))), []).append(r)
+    groups = {k: sorted(v, key=lambda r: r["submitted"]) for k, v in groups.items() if len(v) >= 2}
+    if not groups:
+        print("\nSame backend, same qubits: no qubit set has been run twice yet. Run with --pin-layout to make that happen.")
+        return
+    print("\nSame backend, same physical qubits, different times (isolates drift from the choice of qubits):")
+    absd = []
+    for (b, qs), rs in groups.items():
+        print(f"  {b}  qubits {list(qs)}")
+        prev = None
+        for r in rs:
+            E, se = r["stats"]["E"], r["stats"]["seE"]
+            line = f"    {r['submitted']:17s} retention {E / ideal_E:.3f} +- {se / abs(ideal_E):.3f}" \
+                   + ("  (pinned)" if r.get("pinned") else "")
+            if prev is not None:
+                d = (E - prev["stats"]["E"]) / ideal_E
+                sd = np.hypot(se, prev["stats"]["seE"]) / abs(ideal_E)
+                line += f"   change {d:+.3f} +- {sd:.3f} (z {d / sd:+.1f})"
+                absd.append(abs(d))
+            print(line)
+            prev = r
+    if absd:
+        print(f"  mean |change| on fixed qubits: {np.mean(absd):.3f} over {len(absd)} step(s). Compare with the between-session")
+        print("  SD of 0.07 to 0.08 above, where the qubits were free to change: if the fixed-qubit changes are much smaller,")
+        print("  the choice of qubits explains most of the scatter. A handful of steps is an indication, not a finding.")
 
 
 def calibration_report(rows, ideal_E):
@@ -477,6 +659,18 @@ def main():
     ap.add_argument("--submit", action="store_true")
     ap.add_argument("--retrieve", action="store_true")
     ap.add_argument("--list-backends", action="store_true")
+    ap.add_argument("--pin-layout", action="store_true",
+                    help="compile each backend onto the SAME physical qubits as its most recent logged run "
+                         "(falls back to the free layout, loudly, if that is impossible)")
+    ap.add_argument("--layout", action="append", metavar="BACKEND=Q1,..,Q6",
+                    help="run on exactly this SET of physical qubits, e.g. ibm_kingston=67,68,69,70,71,78 "
+                         "(repeatable; without BACKEND= it needs exactly one backend in --backends)")
+    ap.add_argument("--fixed-order", action="store_true",
+                    help="use the --layout qubits in exactly the order given instead of searching the best ordering")
+    ap.add_argument("--dd", action="store_true", help="submit with dynamical decoupling enabled")
+    ap.add_argument("--dd-ab", action="store_true",
+                    help="per backend submit two jobs back to back from one compiled circuit: plain and with dynamical decoupling")
+    ap.add_argument("--dd-sequence", choices=["XX", "XpXm", "XY4"], help="dynamical decoupling sequence (default: the service default)")
     ap.add_argument("--no-info", action="store_true", help="skip the usage and run-time lookups")
     ap.add_argument("--no-manual-first-job", action="store_true")
     args = ap.parse_args()
@@ -544,13 +738,25 @@ def main():
                 if not svc:
                     pending.append(e)
                     continue
-                job = svc.job(jid)
-                status = str(job.status())
+                try:
+                    job = svc.job(jid)
+                    status = str(job.status())
+                except Exception as ex:      # e.g. a job from an earlier instance that this account cannot see any more
+                    print(f"  {e['backend']} job {jid} (submitted {e['time']}): cannot be retrieved "
+                          f"({type(ex).__name__}); skipped")
+                    pending.append(e)
+                    continue
                 if "DONE" not in status.upper():
                     print(f"  {e['backend']} job {jid} (submitted {e['time']}): status {status}")
                     pending.append(e)
                     continue
-                counts = job.result()[0].data.meas.get_counts()
+                try:
+                    counts = job.result()[0].data.meas.get_counts()
+                except Exception as ex:
+                    print(f"  {e['backend']} job {jid} (submitted {e['time']}): result could not be read "
+                          f"({type(ex).__name__}); skipped")
+                    pending.append(e)
+                    continue
                 cache[jid] = {str(k): int(v) for k, v in counts.items()}
                 save_json(COUNTS_FILE, cache)
                 if not args.no_info:
@@ -569,18 +775,51 @@ def main():
             rows.append(dict(submitted=e["time"].replace("T", " ")[:16],
                              session=started[:10] if started else e["time"][:10], backend=e["backend"],
                              depth=e["depth"], twoq=e["twoq"], qsec=inf.get("quantum_seconds"),
-                             stats=count_stats(cache[jid], diag, opt_idx, feasible), variant="rule", calib=e.get("calib")))
+                             stats=count_stats(cache[jid], diag, opt_idx, feasible),
+                             variant="rule+dd" if e.get("dd") else "rule", calib=e.get("calib"),
+                             pinned=bool(e.get("pinned")), dd=bool(e.get("dd"))))
         if pending:
             print(f"\n{len(pending)} job(s) not retrieved yet (queued, or not reachable); they are left out below. "
                   "Run --retrieve again later.")
         series_report(rows, ideal_E, ideal_Popt, ideal_Pfeas)
         calibration_report(rows, ideal_E)
+        same_qubits_report(rows, ideal_E)
+        dd_report(rows, ideal_E)
+        circuit_pairs_report(rows, load_week5_runs(diag, opt_idx, feasible), ideal_E)
         return
 
     # ---- build, transpile, run ----
-    if len(args.backends) > args.max_jobs:
-        raise SystemExit(f"{len(args.backends)} backends requested; --max-jobs is {args.max_jobs}. "
-                         f"Raise it deliberately if you really want that many jobs.")
+    distinct = list(dict.fromkeys(args.backends))
+    explicit = {}
+    for spec in args.layout or []:
+        if "=" in spec:
+            b, qs = spec.split("=", 1)
+        elif len(distinct) == 1:
+            b, qs = distinct[0], spec
+        else:
+            raise SystemExit(f"--layout without BACKEND= needs exactly one backend in --backends (you have {len(distinct)}). "
+                             "Use e.g.  --backends ibm_kingston --layout ibm_kingston=67,68,69,70,71,78")
+        try:
+            q = [int(x) for x in qs.split(",")]
+        except ValueError:
+            raise SystemExit(f"--layout {spec!r}: expected comma-separated qubit numbers.")
+        if len(q) != n or len(set(q)) != n:
+            raise SystemExit(f"--layout {spec!r}: need {n} different physical qubits.")
+        if b not in distinct:
+            raise SystemExit(f"--layout names {b}, which is not in --backends ({', '.join(distinct)}).")
+        explicit[b] = q
+    free_ones = [b for b in distinct if b not in explicit]
+    if explicit and free_ones and not args.pin_layout:
+        msg = (f"--layout was given for {', '.join(explicit)} but --backends also contains {', '.join(free_ones)}, "
+               "which would run on the free layout. Pass --backends with only the backend(s) you want, or add a --layout for each.")
+        if args.submit:
+            raise SystemExit(msg + " Nothing was submitted.")
+        print("Note: " + msg)
+    variants = [False, True] if args.dd_ab else [bool(args.dd)]
+    n_jobs = len(args.backends) * len(variants)
+    if n_jobs > args.max_jobs:
+        raise SystemExit(f"{n_jobs} job(s) requested ({len(args.backends)} backend(s) x {len(variants)} variant(s)); "
+                         f"--max-jobs is {args.max_jobs}. Raise it deliberately if you really want that many jobs.")
     from qiskit.circuit.library import QAOAAnsatz
     from qiskit.quantum_info import Statevector
     from qiskit.transpiler.preset_passmanagers import generate_preset_pass_manager
@@ -618,11 +857,37 @@ def main():
                                  f"Available now: {avail}\nNothing was submitted.")
             if not objs[nm].status().operational:
                 raise SystemExit(f"Backend {nm} is not operational right now. Nothing was submitted.")
-        print(f"\nMode: REAL HARDWARE. Submitting {len(names)} job(s): {', '.join(names)} "
-              f"({args.shots} shots, 1 circuit each).")
+        if any(variants):                              # fail BEFORE anything is sent if the DD options do not exist
+            try:
+                make_sampler(SamplerV2, objs[distinct[0]], True, args.dd_sequence)
+            except Exception as ex:
+                raise SystemExit(f"Dynamical decoupling options are not available in your qiskit-ibm-runtime "
+                                 f"({type(ex).__name__}: {str(ex)[:120]}). Nothing was submitted.")
+        kind = "plain and dynamical decoupling" if args.dd_ab else ("dynamical decoupling" if args.dd else "plain")
+        print(f"\nMode: REAL HARDWARE. Submitting {n_jobs} job(s) ({kind}): {', '.join(names)} "
+              f"({args.shots} shots, 1 circuit each per variant).")
     else:
         from qiskit_aer import AerSimulator
         print("\nMode: OFFLINE DRY RUN (noisy simulators of the backends; nothing is sent to IBM).")
+        if args.dd or args.dd_ab:
+            print("(Dynamical decoupling is a hardware option: the dry run does not model it and shows the plain circuit.)")
+
+    pins, pin_src = {}, {}
+    if args.pin_layout:
+        for e in read_log():                       # oldest to newest: the newest entry per backend wins
+            c = e.get("calib") or {}
+            lay, qset = e.get("initial_layout"), c.get("physical_qubits")
+            if lay or qset:
+                pins[e["backend"]] = dict(layout=[int(q) for q in lay] if lay else None,
+                                          qubits=[int(q) for q in (qset or lay)])
+                pin_src[e["backend"]] = e["time"][:16].replace("T", " ")
+        missing = [b for b in dict.fromkeys(args.backends) if b not in pins]
+        if missing:
+            print(f"--pin-layout: no earlier calibrated run logged for {', '.join(missing)}; those use the free layout.")
+
+    for b, q in explicit.items():                      # an explicit --layout beats a pin from the log
+        pins[b] = dict(layout=q if args.fixed_order else None, qubits=q)
+        pin_src[b] = "--layout"
 
     for i, nm in enumerate(names):
         real_name = args.backends[i]
@@ -634,8 +899,27 @@ def main():
                 print(f"  {nm}: no offline model for this backend; skipped in the dry run.")
                 continue
             backend = cls()
-        pm = generate_preset_pass_manager(optimization_level=3, backend=backend, seed_transpiler=42)
-        t = pm.run(qc)
+        pin = pins.get(real_name)
+        pinned = False
+        if pin is not None:
+            try:
+                layout = pin["layout"]
+                if layout is None:      # older log entry: only the qubit SET is known, so search the best ordering
+                    layout, info = search_layout(qc, backend, pin["qubits"], generate_preset_pass_manager)
+                    print(f"  {nm}: qubit set {sorted(pin['qubits'])} fixed; searched the orderings -> {layout} ({info})")
+                t = generate_preset_pass_manager(optimization_level=3, backend=backend, seed_transpiler=42,
+                                                 initial_layout=layout).run(qc)
+                pinned = True
+                src = "--layout" if pin_src[real_name] == "--layout" else f"the logged run of {pin_src[real_name]}"
+                print(f"  {nm}: layout PINNED to qubits {layout} (from {src})")
+            except Exception as ex:
+                print(f"  {nm}: !! pinning failed ({type(ex).__name__}: {str(ex)[:90]}); using the FREE layout instead")
+        if not pinned:
+            t = generate_preset_pass_manager(optimization_level=3, backend=backend, seed_transpiler=42).run(qc)
+        try:
+            initial_layout = [int(q) for q in t.layout.initial_index_layout(filter_ancillas=True)]
+        except Exception:
+            initial_layout = None
         depth = t.depth()
         twoq = sum(v for k, v in t.count_ops().items() if k in ("cx", "cz", "ecr", "rzz"))
         print(f"  {nm:22s} transpiled: depth {depth}, two-qubit gates {twoq}")
@@ -644,11 +928,15 @@ def main():
               f"(2Q {calib['two_q_fid']:.3f}, 1Q {calib['one_q_fid']:.3f}, readout {calib['readout_fid']:.3f}); "
               f"median 2Q error {calib['median_2q_error']}")
         if args.submit:
-            sampler = SamplerV2(mode=backend)
-            job = sampler.run([t], shots=args.shots)
-            append_log(dict(time=datetime.now().isoformat(timespec="seconds"), backend=real_name,
-                            job_id=job.job_id(), shots=args.shots, depth=depth, twoq=twoq, note=args.note, calib=calib))
-            print(f"    submitted, job ID {job.job_id()} (logged in {LOG_FILE})")
+            for dd in variants:
+                sampler = make_sampler(SamplerV2, backend, dd, args.dd_sequence)
+                job = sampler.run([t], shots=args.shots)
+                source = None if not pinned else ("explicit" if pin_src.get(real_name) == "--layout" else "log")
+                append_log(dict(time=datetime.now().isoformat(timespec="seconds"), backend=real_name,
+                                job_id=job.job_id(), shots=args.shots, depth=depth, twoq=twoq, note=args.note, calib=calib,
+                                pinned=pinned, initial_layout=initial_layout, layout_source=source,
+                                dd=dd, dd_sequence=(args.dd_sequence if dd else None)))
+                print(f"    submitted{' with dynamical decoupling' if dd else ''}, job ID {job.job_id()} (logged in {LOG_FILE})")
         else:
             counts = AerSimulator.from_backend(backend).run(t, shots=args.shots, seed_simulator=100 + i).result().get_counts()
             rows.append(dict(name=nm, depth=depth, twoq=twoq, stats=count_stats(counts, diag, opt_idx, feasible), calib=calib))

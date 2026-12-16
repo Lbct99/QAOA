@@ -1,0 +1,17 @@
+{"time": "2026-11-26T13:14:22.440026+00:00", "backend": "ibm_marrakesh", "kind": "characterization", "qubits": [8, 7, 6, 5, 4, 3], "n_circuits": 18, "shots": 1000}
+{"time": "2026-11-27T10:37:37.452544+00:00", "backend": "ibm_marrakesh", "kind": "characterization", "qubits": [55, 54, 53, 52, 51, 50], "n_circuits": 18, "shots": 1000}
+{"time": "2026-11-27T10:37:54.689514+00:00", "backend": "ibm_marrakesh", "kind": "bell_trial", "trial": 0, "qubits": [55, 54, 53, 52, 51, 50], "n_circuits": 6, "shots": 1000, "job_id": "dc4lr1dhdvas73bpv88g"}
+{"time": "2026-11-27T12:27:30.273364+00:00", "backend": "ibm_marrakesh", "kind": "characterization", "qubits": [31, 18, 11, 12, 13], "n_circuits": 18, "shots": 1000}
+{"time": "2026-11-27T12:27:50.886333+00:00", "backend": "ibm_marrakesh", "kind": "bell_trial", "trial": 0, "qubits": [31, 18, 11, 12, 13], "n_circuits": 4, "shots": 1000, "job_id": "dc4neils2omc738fmg3g"}
+{"time": "2026-11-27T12:29:57.648440+00:00", "backend": "ibm_kingston", "kind": "characterization", "qubits": [31, 18, 11, 12, 13], "n_circuits": 18, "shots": 1000}
+{"time": "2026-11-27T12:30:14.277962+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 0, "qubits": [31, 18, 11, 12, 13], "n_circuits": 4, "shots": 1000, "job_id": "dc4nfmdhdvas73bq1kf0"}
+{"time": "2026-11-30T15:08:50.310138+00:00", "backend": "ibm_kingston", "kind": "characterization", "qubits": [34, 35, 19, 15, 14, 13], "n_circuits": 18, "shots": 1000}
+{"time": "2026-11-30T15:09:15.515663+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 0, "qubits": [34, 35, 19, 15, 14, 13], "n_circuits": 6, "shots": 1000, "job_id": "dc6p37ds2omc738icqtg"}
+{"time": "2026-12-09T14:56:50.723851+00:00", "backend": "ibm_marrakesh", "kind": "characterization", "qubits": [97, 87, 86, 85, 77, 65], "n_circuits": 38, "shots": 1000}
+{"time": "2026-12-09T14:57:33.137450+00:00", "backend": "ibm_marrakesh", "kind": "bell_trial", "trial": 0, "qubits": [97, 87, 86, 85, 77, 65], "n_circuits": 6, "shots": 1000, "job_id": "dccmonntgevs73f160b0"}
+{"time": "2026-12-09T14:57:40.954250+00:00", "backend": "ibm_marrakesh", "kind": "bell_trial", "trial": 1, "qubits": [97, 87, 86, 85, 77, 65], "n_circuits": 6, "shots": 1000, "job_id": "dccmopg290vc7395q550"}
+{"time": "2026-12-09T14:57:49.284282+00:00", "backend": "ibm_marrakesh", "kind": "bell_trial", "trial": 2, "qubits": [97, 87, 86, 85, 77, 65], "n_circuits": 6, "shots": 1000, "job_id": "dccmorg290vc7395q5ag"}
+{"time": "2026-12-16T12:33:28.809919+00:00", "backend": "ibm_kingston", "kind": "characterization", "qubits": [34, 35, 19, 15, 14, 13], "n_circuits": 18, "shots": 1000}
+{"time": "2026-12-16T12:33:53.651658+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 0, "qubits": [34, 35, 19, 15, 14, 13], "n_circuits": 6, "shots": 1000, "job_id": "dch8acgo52fc73854qr0"}
+{"time": "2026-12-16T12:36:51.021020+00:00", "backend": "ibm_kingston", "kind": "characterization", "qubits": [33, 39, 52, 53, 54, 55], "n_circuits": 18, "shots": 1000}
+{"time": "2026-12-16T12:37:06.629191+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 0, "qubits": [33, 39, 52, 53, 54, 55], "n_circuits": 6, "shots": 1000, "job_id": "dch8bt5q9bcs73aafn70"}
