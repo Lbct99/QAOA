@@ -238,7 +238,16 @@ def run_qaoa_compare(args, backend):
     sim = w.QAOASim(h, J, 2)
     scale = float(np.sqrt(np.sum(h ** 2) + np.sum(J ** 2)))
     params, _ = w.rule_params(sim, scale)
-    ansatz = QAOAAnsatz(H, reps=2).assign_parameters(params)
+    ansatz = QAOAAnsatz(cost_operator=H, reps=2)
+    # Bind by NAME, not by position: QAOAAnsatz.parameters is not guaranteed to be in
+    # [gamma0, gamma1, beta0, beta1] order. This mirrors week11_backend_benchmark.py's
+    # own binding exactly, so the two scripts build the identical circuit.
+    binding = {}
+    for q in ansatz.parameters:
+        k = int("".join(ch for ch in q.name if ch.isdigit()))
+        is_gamma = "\u03b3" in q.name or "gamma" in q.name.lower()
+        binding[q] = params[k] if is_gamma else params[2 + k]
+    ansatz = ansatz.decompose(reps=2).assign_parameters(binding)
     ansatz.measure_all()
 
     pm_pinned = generate_preset_pass_manager(optimization_level=3, backend=backend,

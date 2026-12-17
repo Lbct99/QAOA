@@ -499,6 +499,40 @@ def dd_report(rows, ideal_E):
     print("  One pair is an indication. DD helps if the difference is positive again and again, beyond shot noise (z above about 3).")
 
 
+def selection_ab_report(rows, ideal_E):
+    """Selection A/B from week13_region_selection.py: runs submitted with --note "ab:<label>" on one backend and day
+    (labels: pinned, measured, reported, control; a set picked by two views carries both, e.g. measured+reported)."""
+    ab = [r for r in rows if r.get("variant", "rule") == "rule" and str(r.get("note") or "").startswith("ab:") and _qset(r)]
+    if not ab:
+        return
+    groups = {}
+    for r in ab:
+        groups.setdefault((r["backend"], str(r["submitted"])[:10]), []).append(r)
+    print("\nQubit selection A/B (same backend, same day): measured against reported calibration against the pinned set")
+    diffs = {"measured - pinned": [], "reported - pinned": [], "measured - reported": [], "measured - control": []}
+    for (b, day), rs in sorted(groups.items()):
+        print(f"  {b} {day}")
+        by = {}
+        for r in sorted(rs, key=lambda r: r["submitted"]):
+            labels = str(r["note"])[3:].split("+")
+            ret, se = r["stats"]["E"] / ideal_E, r["stats"]["seE"] / abs(ideal_E)
+            print(f"    {'+'.join(labels):22s} qubits {list(_qset(r))}: retention {ret:.3f} +- {se:.3f}")
+            for lab in labels:
+                by.setdefault(lab, (ret, se))
+        for name in diffs:
+            a, bb = (x.strip() for x in name.split(" - "))
+            if a in by and bb in by and by[a] is not by[bb] and by[a] != by[bb]:
+                d, sd = by[a][0] - by[bb][0], float(np.hypot(by[a][1], by[bb][1]))
+                diffs[name].append((d, sd))
+                print(f"      {name}: {d:+.3f} +- {sd:.3f} (z {d / sd:+.1f})")
+    for name, v in diffs.items():
+        if len(v) >= 2:
+            d = np.array([x[0] for x in v])
+            print(f"  over {len(v)} sessions, {name}: mean {d.mean():+.3f}, SD {d.std(ddof=1):.3f}, SE of the mean {d.std(ddof=1) / np.sqrt(len(d)):.3f}")
+    print("  One session is an indication (shot noise about 0.013 per difference). Selection helps if measured - pinned and")
+    print("  measured - reported are positive again and again; a control that matches the selected sets means selection adds nothing.")
+
+
 def load_week5_runs(diag, opt_idx, feasible, folder="runs"):
     """Every record week5_hardware_run.py wrote to runs/*.json (raw counts, measured qubits), as rows for the circuit comparison.
     The time is decoded from the job ID (the time the job was created), which is more reliable than the record time."""
@@ -777,7 +811,7 @@ def main():
                              depth=e["depth"], twoq=e["twoq"], qsec=inf.get("quantum_seconds"),
                              stats=count_stats(cache[jid], diag, opt_idx, feasible),
                              variant="rule+dd" if e.get("dd") else "rule", calib=e.get("calib"),
-                             pinned=bool(e.get("pinned")), dd=bool(e.get("dd"))))
+                             pinned=bool(e.get("pinned")), dd=bool(e.get("dd")), note=e.get("note")))
         if pending:
             print(f"\n{len(pending)} job(s) not retrieved yet (queued, or not reachable); they are left out below. "
                   "Run --retrieve again later.")
@@ -785,6 +819,7 @@ def main():
         calibration_report(rows, ideal_E)
         same_qubits_report(rows, ideal_E)
         dd_report(rows, ideal_E)
+        selection_ab_report(rows, ideal_E)
         circuit_pairs_report(rows, load_week5_runs(diag, opt_idx, feasible), ideal_E)
         return
 

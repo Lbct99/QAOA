@@ -15,3 +15,8 @@
 {"time": "2026-12-16T12:33:53.651658+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 0, "qubits": [34, 35, 19, 15, 14, 13], "n_circuits": 6, "shots": 1000, "job_id": "dch8acgo52fc73854qr0"}
 {"time": "2026-12-16T12:36:51.021020+00:00", "backend": "ibm_kingston", "kind": "characterization", "qubits": [33, 39, 52, 53, 54, 55], "n_circuits": 18, "shots": 1000}
 {"time": "2026-12-16T12:37:06.629191+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 0, "qubits": [33, 39, 52, 53, 54, 55], "n_circuits": 6, "shots": 1000, "job_id": "dch8bt5q9bcs73aafn70"}
+{"time": "2026-12-17T10:21:03.088931+00:00", "backend": "ibm_kingston", "kind": "qaoa_compare", "pinned_qubits": [88, 89, 78, 69, 68, 67], "shots": 1000, "job_id": "dchrf3ss3rfc73b8jao0", "e_pinned": -0.018429171975822896, "e_default": -0.0005138616504539138, "pf_pinned": 0.28800000000000003, "pf_default": 0.28700000000000003, "twoq_pinned": 116, "twoq_default": 109}
+{"time": "2026-12-17T10:46:27.980795+00:00", "backend": "ibm_kingston", "kind": "characterization", "qubits": [63, 64, 65, 77, 85, 86], "n_circuits": 38, "shots": 1000}
+{"time": "2026-12-17T10:46:56.917934+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 0, "qubits": [63, 64, 65, 77, 85, 86], "n_circuits": 6, "shots": 1000, "job_id": "dchrr8cs3rfc73b8jv80"}
+{"time": "2026-12-17T10:47:04.859420+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 1, "qubits": [63, 64, 65, 77, 85, 86], "n_circuits": 6, "shots": 1000, "job_id": "dchrrae3bgfs73dmkfr0"}
+{"time": "2026-12-17T10:47:12.247989+00:00", "backend": "ibm_kingston", "kind": "bell_trial", "trial": 2, "qubits": [63, 64, 65, 77, 85, 86], "n_circuits": 6, "shots": 1000, "job_id": "dchrrc4f4m3s73ccd65g"}
