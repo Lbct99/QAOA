@@ -509,7 +509,8 @@ def selection_ab_report(rows, ideal_E):
     for r in ab:
         groups.setdefault((r["backend"], str(r["submitted"])[:10]), []).append(r)
     print("\nQubit selection A/B (same backend, same day): measured against reported calibration against the pinned set")
-    diffs = {"measured - pinned": [], "reported - pinned": [], "measured - reported": [], "measured - control": []}
+    diffs = {"measured - pinned": [], "reported - pinned": [], "measured - reported": [], "measured - control": [],
+             "reported - control": [], "pinned - control": []}
     for (b, day), rs in sorted(groups.items()):
         print(f"  {b} {day}")
         by = {}
@@ -528,7 +529,9 @@ def selection_ab_report(rows, ideal_E):
     for name, v in diffs.items():
         if len(v) >= 2:
             d = np.array([x[0] for x in v])
-            print(f"  over {len(v)} sessions, {name}: mean {d.mean():+.3f}, SD {d.std(ddof=1):.3f}, SE of the mean {d.std(ddof=1) / np.sqrt(len(d)):.3f}")
+            print(f"  over {len(v)} backend-days, {name}: mean {d.mean():+.3f}, SD {d.std(ddof=1):.3f}, SE of the mean {d.std(ddof=1) / np.sqrt(len(d)):.3f}")
+    print("  A 'backend-day' is one backend on one day (two backends on one day are two entries, not two days). A set picked by")
+    print("  two views (e.g. pinned+reported) makes those two comparisons the same one. Control sets may share qubits with the others.")
     print("  One session is an indication (shot noise about 0.013 per difference). Selection helps if measured - pinned and")
     print("  measured - reported are positive again and again; a control that matches the selected sets means selection adds nothing.")
 
