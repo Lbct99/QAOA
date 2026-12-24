@@ -1,0 +1,14 @@
+﻿
+mthree==3.0.0
+numpy==2.4.6
+onnx==1.23.2
+onnxruntime==1.31.1
+qiskit==2.5.2
+qiskit-aer==0.17.2
+qiskit-experiments==0.14.2
+qiskit-ibm-runtime==0.50.0
+qiskit-mitigation==0.1.1
+qiskit-qasm3-import==0.6.0
+scipy==1.17.1
+
+
